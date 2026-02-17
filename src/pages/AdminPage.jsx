@@ -1,14 +1,20 @@
 // src/pages/AdminPage.jsx
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import PageWrapper from "../components/PageWrapper";
 import AdminSectionContent from "../components/admin/AdminSectionContent";
 import { supabase } from "../utils/supabase";
 import { useToast } from "../components/toast-context";
 import { getDashboardMessages } from "../utils/sellerMessages";
+import { addAdminLog, readAdminLogs } from "../utils/adminLogs";
 import {
-  FiUsers,
+  composeProductDescription,
+  formatDetailList,
+  normalizeDetailList,
+  parseProductDetails,
+} from "../utils/productDetails";
+import {
   FiShoppingCart,
   FiBox,
   FiBarChart2,
@@ -59,6 +65,7 @@ const BASE_ADMIN_MESSAGES = [
 export default function AdminPage({ user, role }) {
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const loginLoggedRef = useRef(false);
 
   useEffect(() => {
     if (!user || role !== "admin") {
@@ -141,6 +148,7 @@ export default function AdminPage({ user, role }) {
   const [messages, setMessages] = useState(() =>
     getDashboardMessages(BASE_ADMIN_MESSAGES),
   );
+  const [adminLogs, setAdminLogs] = useState(() => readAdminLogs());
 
   useEffect(() => {
     const refreshMessages = () => {
@@ -154,9 +162,49 @@ export default function AdminPage({ user, role }) {
       window.removeEventListener("seller-messages-updated", refreshMessages);
     };
   }, []);
+
+  useEffect(() => {
+    const refreshAdminLogs = () => {
+      setAdminLogs(readAdminLogs());
+    };
+
+    refreshAdminLogs();
+    window.addEventListener("admin-logs-updated", refreshAdminLogs);
+
+    return () => {
+      window.removeEventListener("admin-logs-updated", refreshAdminLogs);
+    };
+  }, []);
+
+  const logAdminInteraction = useCallback(
+    (action, details = "") => {
+      const actor =
+        user?.user_metadata?.full_name ||
+        user?.user_metadata?.name ||
+        user?.email?.split("@")?.[0] ||
+        "Admin";
+
+      addAdminLog({ action, details, actor });
+    },
+    [user],
+  );
+
+  useEffect(() => {
+    if (user && role === "admin" && !loginLoggedRef.current) {
+      logAdminInteraction("Admin signed in", user.email || "admin");
+      loginLoggedRef.current = true;
+      return;
+    }
+
+    if (!user || role !== "admin") {
+      loginLoggedRef.current = false;
+    }
+  }, [user, role, logAdminInteraction]);
   const [formData, setFormData] = useState({
     name: "",
     description: "",
+    sizes: "",
+    variations: "",
     category: "",
     price: "",
     image_url: "",
@@ -552,6 +600,21 @@ export default function AdminPage({ user, role }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    const normalizedSizes = normalizeDetailList(formData.sizes);
+    const normalizedVariations = normalizeDetailList(formData.variations);
+
+    if (normalizedSizes.length === 0 || normalizedVariations.length === 0) {
+      showToast("Please provide at least one size and one variation.");
+      return;
+    }
+
+    const fullDescription = composeProductDescription({
+      description: formData.description,
+      sizes: normalizedSizes,
+      variations: normalizedVariations,
+    });
+
     const adminDisplayName =
       user?.user_metadata?.full_name ||
       user?.user_metadata?.name ||
@@ -561,7 +624,7 @@ export default function AdminPage({ user, role }) {
 
     const productData = {
       name: formData.name,
-      description: formData.description,
+      description: fullDescription,
       category: formData.category,
       price: Number(formData.price),
       image_url: formData.image_url,
@@ -571,7 +634,7 @@ export default function AdminPage({ user, role }) {
     };
     const fallbackProductData = {
       name: formData.name,
-      description: formData.description,
+      description: fullDescription,
       category: formData.category,
       price: Number(formData.price),
       image_url: formData.image_url,
@@ -601,6 +664,10 @@ export default function AdminPage({ user, role }) {
         alert("Error updating product: " + error.message);
       } else {
         showToast("Product updated successfully!");
+        logAdminInteraction(
+          "Product updated",
+          `${formData.name} (${String(editingId).slice(0, 8)})`,
+        );
         setEditingId(null);
       }
     } else {
@@ -620,12 +687,15 @@ export default function AdminPage({ user, role }) {
         alert("Error adding product: " + error.message);
       } else {
         showToast("Product added successfully!");
+        logAdminInteraction("Product added", formData.name);
       }
     }
 
     setFormData({
       name: "",
       description: "",
+      sizes: "",
+      variations: "",
       category: "",
       price: "",
       image_url: "",
@@ -647,21 +717,36 @@ export default function AdminPage({ user, role }) {
       alert("Error deleting product: " + error.message);
     } else {
       showToast("Product deleted successfully!");
+      logAdminInteraction("Product deleted", String(id).slice(0, 8));
       fetchProducts();
     }
   };
 
   const handleEdit = (product) => {
+    const details = parseProductDetails(product.description || "");
     setFormData({
       name: product.name,
-      description: product.description,
+      description: details.description,
+      sizes: formatDetailList(details.sizes),
+      variations: formatDetailList(details.variations),
       category: product.category,
       price: product.price.toString(),
       image_url: product.image_url,
       stock: product.stock.toString(),
     });
     setEditingId(product.id);
+    logAdminInteraction(
+      "Product edit opened",
+      `${product.name} (${String(product.id).slice(0, 8)})`,
+    );
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleSectionChange = (sectionKey) => {
+    setActiveSection(sectionKey);
+    const sectionLabel =
+      sections.find((section) => section.key === sectionKey)?.label || sectionKey;
+    logAdminInteraction("Section opened", sectionLabel);
   };
 
   const renderContent = () => (
@@ -687,7 +772,9 @@ export default function AdminPage({ user, role }) {
       cartAnalytics={cartAnalytics}
       mostAddedToCart={mostAddedToCart}
       productVariants={productVariants}
-      setActiveSection={setActiveSection}
+      adminLogs={adminLogs}
+      onAdminInteraction={logAdminInteraction}
+      setActiveSection={handleSectionChange}
     />
   );
 
@@ -706,7 +793,7 @@ export default function AdminPage({ user, role }) {
             <button
               key={section.key}
               className={`flex flex-col items-center justify-center p-4 rounded text-gray-800 bg-transparent border border-white/0 transition transform hover:scale-105 shadow-none ${section.hoverColor}`}
-              onClick={() => setActiveSection(section.key)}
+              onClick={() => handleSectionChange(section.key)}
             >
               <div className="mb-2">{section.icon}</div>
               <span className="text-sm font-medium text-center">

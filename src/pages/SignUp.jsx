@@ -2,10 +2,16 @@ import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { supabase } from "../utils/supabase";
 import { FcGoogle } from "react-icons/fc";
+import { useToast } from "../components/toast-context";
 
 const SignUp = () => {
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+  const { showToast } = useToast();
 
   useEffect(() => {
     // Check if user is already logged in
@@ -34,6 +40,76 @@ const SignUp = () => {
     };
   }, [navigate]);
 
+  const handleEmailSignUp = async (e) => {
+    e.preventDefault();
+
+    const normalizedName = fullName.trim();
+    const normalizedEmail = email.trim();
+
+    if (!normalizedEmail || !password || !confirmPassword) {
+      showToast("Please complete all sign up fields.");
+      return;
+    }
+
+    if (password.length < 6) {
+      showToast("Password must be at least 6 characters.");
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      showToast("Passwords do not match.");
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      const fallbackName = normalizedEmail.split("@")[0] || "Customer";
+      const displayName = normalizedName || fallbackName;
+
+      const { data, error } = await supabase.auth.signUp({
+        email: normalizedEmail,
+        password,
+        options: {
+          emailRedirectTo: `${window.location.origin}/`,
+          data: {
+            full_name: displayName,
+          },
+        },
+      });
+
+      if (error) {
+        showToast(error.message);
+        return;
+      }
+
+      if (data?.user?.id) {
+        const { error: profileError } = await supabase.from("profiles").upsert(
+          [
+            {
+              id: data.user.id,
+              full_name: displayName,
+              role: "customer",
+            },
+          ],
+          { onConflict: "id" },
+        );
+
+        if (profileError) {
+          console.error("Failed to create profile:", profileError.message);
+        }
+      }
+
+      showToast("Sign up successful. Check your email for confirmation.");
+      navigate("/login", { replace: true });
+    } catch (err) {
+      console.error("Email sign up error:", err);
+      showToast("An error occurred during sign up");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleGoogleSignUp = async () => {
     setLoading(true);
     try {
@@ -49,13 +125,13 @@ const SignUp = () => {
       });
 
       if (error) {
-        alert(error.message);
+        showToast(error.message);
         setLoading(false);
       }
       // Page will redirect, so don't set loading to false
     } catch (err) {
       console.error("Sign up error:", err);
-      alert("An error occurred during sign up");
+      showToast("An error occurred during sign up");
       setLoading(false);
     }
   };
@@ -72,8 +148,72 @@ const SignUp = () => {
           </p>
 
           <div className="space-y-4">
+            <form onSubmit={handleEmailSignUp} className="space-y-3">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Full Name
+                </label>
+                <input
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Juan Dela Cruz"
+                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-gray-400"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-gray-400"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-gray-400"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Confirm Password
+                </label>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your password"
+                  className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all placeholder:text-gray-400"
+                  required
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 px-4 rounded-lg font-semibold transition-all shadow-sm hover:shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {loading ? "Creating account..." : "Create Account"}
+              </button>
+            </form>
+
             {/* Google Sign Up Button */}
             <button
+              type="button"
               onClick={handleGoogleSignUp}
               disabled={loading}
               className="w-full flex items-center justify-center gap-3 bg-white border-2 border-gray-300 hover:border-gray-400 text-gray-700 py-3 px-4 rounded-lg font-semibold transition-all shadow-sm hover:shadow-md disabled:opacity-50 disabled:cursor-not-allowed"

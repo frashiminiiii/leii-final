@@ -38,7 +38,7 @@ export const getDashboardMessages = (baseMessages = []) => {
     id: msg.id,
     customer: msg.buyerName,
     email: msg.buyerEmail,
-    subject: `Inquiry: ${msg.productName}`,
+    subject: `Support: ${msg.productName}`,
     preview: msg.content,
     date: new Date(msg.createdAt),
     unread: Boolean(msg.unread),

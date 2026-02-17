@@ -17,6 +17,7 @@ import Testimonial from "./components/Testimonial";
 import HowToBuy from "./components/HowToBuy";
 import ContactUs from "./components/ContactUs";
 import SaleBadge from "./components/SaleBadge";
+import PageWrapper from "./components/PageWrapper";
 
 import ProductsPage from "./pages/ProductsPage";
 import ProductView from "./pages/ProductView";
@@ -26,6 +27,7 @@ import AdminPage from "./pages/AdminPage";
 import Login from "./pages/Login";
 import Profile from "./pages/Profiles";
 import Signup from "./pages/SignUp";
+import { parseProductDetails } from "./utils/productDetails";
 
 const HARDCODED_PRODUCTS = [];
 
@@ -63,23 +65,25 @@ const getFallbackComments = (name) => [
   "Fast delivery and maayos kausap si seller.",
 ];
 
-const extendDescription = (text) =>
-  text && text.length > 85
-    ? text
-    : `${text} Great for students, hobbyists, and professional artists who want reliable results.`;
+const extendDescription = (text) => {
+  const normalized = String(text || "").trim();
+  if (normalized.length > 120) return normalized;
+  if (!normalized) {
+    return "Great for students, hobbyists, and professional artists who want reliable results. Ideal for daily practice and polished finished projects.";
+  }
+
+  return `${normalized} Great for students, hobbyists, and professional artists who want reliable results. Ideal for daily practice and polished finished projects.`;
+};
 
 const hasProductImage = (product) =>
   typeof product?.image === "string" && product.image.trim().length > 0;
 
 function App() {
-  const getSaleBadgeHiddenKey = (sessionUser) =>
-    `saleBadgeHidden_${sessionUser?.id || "guest"}`;
-
   const [user, setUser] = React.useState(null);
   const [role, setRole] = React.useState("customer");
   const [authResolved, setAuthResolved] = React.useState(false);
   const [products, setProducts] = React.useState([]);
-  const [, setSaleBadgeRefresh] = React.useState(0);
+  const [saleBadgeVisible, setSaleBadgeVisible] = React.useState(true);
 
   const slides = [
     { image: "/Slide1.jpg", quote: "Art is the heartbeat of our local culture." },
@@ -89,14 +93,27 @@ function App() {
 
   const enrichedHardcodedProducts = React.useMemo(
     () =>
-      HARDCODED_PRODUCTS.map((product) => ({
-        ...product,
-        description: extendDescription(product.description),
-        soldCount: getFallbackSoldCount(product.id),
-        sellerName: getFallbackSellerName(product.id),
-        sellerAvatarLetter: getFallbackSellerName(product.id).charAt(0).toUpperCase(),
-        comments: getFallbackComments(product.name),
-      })),
+      HARDCODED_PRODUCTS.map((product) => {
+        const details = parseProductDetails(product.description);
+        const normalizedSizes =
+          details.sizes.length > 0 ? details.sizes : ["Standard"];
+        const normalizedVariations =
+          details.variations.length > 0 ? details.variations : ["Default"];
+
+        return {
+          ...product,
+          description: extendDescription(details.description || product.description),
+          sizes: normalizedSizes,
+          variations: normalizedVariations,
+          stock: Number(product.stock ?? 20),
+          soldCount: getFallbackSoldCount(product.id),
+          sellerName: getFallbackSellerName(product.id),
+          sellerAvatarLetter: getFallbackSellerName(product.id)
+            .charAt(0)
+            .toUpperCase(),
+          comments: getFallbackComments(product.name),
+        };
+      }),
     [],
   );
 
@@ -111,24 +128,23 @@ function App() {
 
       if (!sessionUser) {
         setRole("customer");
-        localStorage.removeItem("userRole");
+        setSaleBadgeVisible(true);
         setAuthResolved(true);
         return;
       }
 
-      let userRole = localStorage.getItem("userRole");
-      if (!userRole) {
-        const { data } = await supabase
-          .from("profiles")
-          .select("role")
-          .eq("id", sessionUser.id)
-          .single();
-        userRole = data?.role || "customer";
-        localStorage.setItem("userRole", userRole);
-      }
+      const { data: profileData, error: profileError } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", sessionUser.id)
+        .maybeSingle();
+
+      const userRole =
+        !profileError && profileData?.role ? profileData.role : "customer";
 
       if (!mounted) return;
       setRole(userRole);
+      setSaleBadgeVisible(true);
       setAuthResolved(true);
     };
 
@@ -157,25 +173,36 @@ function App() {
         .order("created_at", { ascending: false });
 
       if (!error && data) {
-        const formattedProducts = data.map((product) => ({
-          id: product.id,
-          image: product.image_url,
-          name: product.name,
-          description: extendDescription(product.description),
-          category: product.category,
-          price: product.price,
-          rating: Number(product.rating ?? getFallbackRating(product.id)),
-          soldCount: Number(product.sold_count ?? getFallbackSoldCount(product.id)),
-          sellerName: product.seller_name || getFallbackSellerName(product.id),
-          sellerAvatarLetter:
-            product.seller_avatar_letter ||
-            (product.seller_name || getFallbackSellerName(product.id))
-              .charAt(0)
-              .toUpperCase(),
-          comments: Array.isArray(product.comments)
-            ? product.comments
-            : getFallbackComments(product.name),
-        }));
+        const formattedProducts = data.map((product) => {
+          const details = parseProductDetails(product.description);
+          const normalizedSizes =
+            details.sizes.length > 0 ? details.sizes : ["Standard"];
+          const normalizedVariations =
+            details.variations.length > 0 ? details.variations : ["Default"];
+
+          return {
+            id: product.id,
+            image: product.image_url,
+            name: product.name,
+            description: extendDescription(details.description || product.description),
+            sizes: normalizedSizes,
+            variations: normalizedVariations,
+            stock: Number(product.stock ?? 20),
+            category: product.category,
+            price: product.price,
+            rating: Number(product.rating ?? getFallbackRating(product.id)),
+            soldCount: Number(product.sold_count ?? getFallbackSoldCount(product.id)),
+            sellerName: product.seller_name || getFallbackSellerName(product.id),
+            sellerAvatarLetter:
+              product.seller_avatar_letter ||
+              (product.seller_name || getFallbackSellerName(product.id))
+                .charAt(0)
+                .toUpperCase(),
+            comments: Array.isArray(product.comments)
+              ? product.comments
+              : getFallbackComments(product.name),
+          };
+        });
 
         setProducts(
           [...formattedProducts, ...enrichedHardcodedProducts].filter(
@@ -209,17 +236,12 @@ function App() {
     await supabase.auth.signOut();
     setUser(null);
     setRole("customer");
-    localStorage.removeItem("userRole");
+    setSaleBadgeVisible(true);
   };
 
   const handleDismissSaleBadge = () => {
-    const hiddenKey = getSaleBadgeHiddenKey(user);
-    localStorage.setItem(hiddenKey, "true");
-    setSaleBadgeRefresh((value) => value + 1);
+    setSaleBadgeVisible(false);
   };
-
-  const saleBadgeVisible =
-    localStorage.getItem(getSaleBadgeHiddenKey(user)) !== "true";
 
   if (!authResolved) {
     return (
@@ -246,7 +268,9 @@ function App() {
               path="/"
               element={
                 <>
-                  <ImageCarousel slides={slides} />
+                  <PageWrapper>
+                    <ImageCarousel slides={slides} />
+                  </PageWrapper>
                   <InfoGrid />
 
                   <div className="max-w-7xl mx-auto px-4 py-8">

@@ -57,7 +57,6 @@ const Login = () => {
     }
 
     const userRole = profile?.role || "customer";
-    localStorage.setItem("userRole", userRole);
     const targetRoute = userRole === "admin" ? "/admin" : "/";
     navigate(targetRoute, { replace: true });
     setLoading(false);
@@ -101,7 +100,7 @@ const Login = () => {
             <img
               src="/starry-night.jpg"
               alt="Starry Night inspired artwork"
-              className="w-full max-w-[360px] h-[180px] lg:h-[280px] object-cover rounded-xl shadow-md"
+              className="w-full max-w-90 h-45 lg:h-70 object-cover rounded-xl shadow-md"
             />
           </div>
 

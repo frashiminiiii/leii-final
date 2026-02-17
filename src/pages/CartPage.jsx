@@ -5,21 +5,15 @@ import { readCart, writeCart, clearCart } from "../utils/cartStorage";
 import { supabase } from "../utils/supabase";
 import { logCartEvent } from "../utils/cartEvents";
 import { ensureOrderMeta } from "../utils/orderMeta";
+import { getProfileAddress } from "../utils/profileAddressStorage";
 
 export default function CartPage({ user }) {
   const [cartItems, setCartItems] = useState([]);
   const [discountCode, setDiscountCode] = useState("");
   const [discountAmount, setDiscountAmount] = useState(0);
   const [total, setTotal] = useState(0);
-  const [checkoutDetails, setCheckoutDetails] = useState({
-    fullName: "",
-    phone: "",
-    address: "",
-    city: "",
-    province: "",
-    zipCode: "",
-    paymentMethod: "",
-  });
+  const [savedAddress, setSavedAddress] = useState(null);
+  const [paymentMethod, setPaymentMethod] = useState("");
   const { showToast } = useToast();
   const uuidPattern =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -39,6 +33,90 @@ export default function CartPage({ user }) {
     setTotal(computeTotal(cart));
   }, [user, computeTotal]);
 
+  const loadSavedAddress = useCallback(async () => {
+    if (!user?.id) {
+      setSavedAddress(null);
+      return;
+    }
+
+    try {
+      const { data: recentDelivery, error: deliveryError } = await supabase
+        .from("order_delivery_details")
+        .select("full_name, phone, address, city, province, zip_code, orders!inner(user_id)")
+        .eq("orders.user_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!deliveryError && recentDelivery) {
+        setSavedAddress({
+          fullName: recentDelivery.full_name || "",
+          phone: recentDelivery.phone || "",
+          address: recentDelivery.address || "",
+          city: recentDelivery.city || "",
+          province: recentDelivery.province || "",
+          zipCode: recentDelivery.zip_code || "",
+        });
+        return;
+      }
+
+      const storedAddress = getProfileAddress(user.id);
+      if (
+        storedAddress?.fullName &&
+        storedAddress?.phone &&
+        storedAddress?.address &&
+        storedAddress?.city &&
+        storedAddress?.province &&
+        storedAddress?.zipCode
+      ) {
+        setSavedAddress(storedAddress);
+        return;
+      }
+
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      const profileAddress = {
+        fullName:
+          profile?.full_name ||
+          user?.user_metadata?.full_name ||
+          user?.user_metadata?.name ||
+          "",
+        phone: profile?.phone || "",
+        address: profile?.address || "",
+        city: profile?.city || "",
+        province: profile?.province || "",
+        zipCode: profile?.zip_code || profile?.zipcode || "",
+      };
+
+      const hasCompleteAddress =
+        profileAddress.fullName &&
+        profileAddress.phone &&
+        profileAddress.address &&
+        profileAddress.city &&
+        profileAddress.province &&
+        profileAddress.zipCode;
+
+      setSavedAddress(hasCompleteAddress ? profileAddress : null);
+    } catch (error) {
+      console.error("Failed to load saved address:", error);
+      setSavedAddress(null);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) {
+      setSavedAddress(null);
+      setPaymentMethod("");
+      return;
+    }
+
+    loadSavedAddress();
+  }, [user, loadSavedAddress]);
+
   const updateCart = (updatedCart) => {
     setCartItems(updatedCart);
     writeCart(user, updatedCart);
@@ -48,6 +126,12 @@ export default function CartPage({ user }) {
   const handleQuantityChange = (index, delta) => {
     const updatedCart = [...cartItems];
     const previousQuantity = Number(updatedCart[index].quantity || 1);
+    const availableStock = Number(updatedCart[index].stock ?? 20);
+
+    if (delta > 0 && availableStock > 0 && previousQuantity >= availableStock) {
+      showToast("Cannot add more than available stock.");
+      return;
+    }
 
     if (!updatedCart[index].quantity) updatedCart[index].quantity = 1;
     updatedCart[index].quantity += delta;
@@ -98,19 +182,8 @@ export default function CartPage({ user }) {
    }
   };
 
-  const isCheckoutFormValid =
-    checkoutDetails.fullName.trim() &&
-    checkoutDetails.phone.trim() &&
-    checkoutDetails.address.trim() &&
-    checkoutDetails.city.trim() &&
-    checkoutDetails.province.trim() &&
-    checkoutDetails.zipCode.trim() &&
-    checkoutDetails.paymentMethod.trim();
-  const canCheckout = Boolean(user);
-
-  const handleDetailsChange = (field, value) => {
-    setCheckoutDetails((prev) => ({ ...prev, [field]: value }));
-  };
+  const isCheckoutFormValid = Boolean(paymentMethod.trim());
+  const canCheckout = Boolean(user && isCheckoutFormValid && cartItems.length > 0);
 
   const handleCheckout = async () => {
     if (cartItems.length === 0) return;
@@ -119,7 +192,7 @@ export default function CartPage({ user }) {
       return;
     }
     if (!isCheckoutFormValid) {
-      showToast("Please complete delivery details and payment method.");
+      showToast("Payment method is required.");
       return;
     }
 
@@ -144,7 +217,7 @@ export default function CartPage({ user }) {
 
     const { data: existingProducts, error: productsError } = await supabase
       .from("products")
-      .select("id")
+      .select("id, stock")
       .in("id", uuidCandidates);
 
     if (productsError) {
@@ -153,22 +226,60 @@ export default function CartPage({ user }) {
       return;
     }
 
-    const validProductIds = new Set((existingProducts || []).map((p) => String(p.id)));
-    const checkoutItems = cartCandidates.filter((item) =>
-      validProductIds.has(item.id),
+    const productById = Object.fromEntries(
+      (existingProducts || []).map((product) => [
+        String(product.id),
+        product,
+      ]),
     );
-    const validCartItems = cartItems.filter((item) =>
-      validProductIds.has(String(item.id ?? "")),
-    );
+
+    let stockAdjusted = false;
+    const checkoutItems = cartCandidates
+      .map((item) => {
+        const product = productById[item.id];
+        if (!product) return null;
+
+        const availableStock = Number(product.stock ?? 20);
+        if (availableStock <= 0) {
+          stockAdjusted = true;
+          return null;
+        }
+
+        const adjustedQuantity = Math.min(item.quantity, availableStock);
+        if (adjustedQuantity < item.quantity) {
+          stockAdjusted = true;
+        }
+
+        return {
+          ...item,
+          quantity: adjustedQuantity,
+        };
+      })
+      .filter(Boolean);
+
+    const validCartItems = cartItems
+      .map((item) => {
+        const product = productById[String(item.id ?? "")];
+        if (!product) return null;
+
+        const availableStock = Number(product.stock ?? 20);
+        if (availableStock <= 0) return null;
+
+        return {
+          ...item,
+          quantity: Math.min(Number(item.quantity || 1), availableStock),
+        };
+      })
+      .filter(Boolean);
 
     if (checkoutItems.length === 0) {
       showToast("Products in your cart are no longer available.");
       return;
     }
 
-    if (checkoutItems.length < cartCandidates.length) {
+    if (checkoutItems.length < cartCandidates.length || stockAdjusted) {
       updateCart(validCartItems);
-      showToast("Some unavailable items were skipped during checkout.");
+      showToast("Some items were adjusted based on current stock.");
     }
 
     const subtotal = checkoutItems.reduce(
@@ -194,19 +305,32 @@ export default function CartPage({ user }) {
       return;
     }
 
+    const fallbackAddress = savedAddress || {
+      fullName:
+        user?.user_metadata?.full_name ||
+        user?.user_metadata?.name ||
+        user?.email?.split("@")[0] ||
+        "Customer",
+      phone: "",
+      address: "",
+      city: "",
+      province: "",
+      zipCode: "",
+    };
+
     const { error: deliveryError } = await supabase
       .from("order_delivery_details")
       .upsert(
         [
           {
             order_id: orderData.id,
-            full_name: checkoutDetails.fullName,
-            phone: checkoutDetails.phone,
-            address: checkoutDetails.address,
-            city: checkoutDetails.city,
-            province: checkoutDetails.province,
-            zip_code: checkoutDetails.zipCode,
-            payment_method: checkoutDetails.paymentMethod,
+            full_name: fallbackAddress.fullName,
+            phone: fallbackAddress.phone,
+            address: fallbackAddress.address,
+            city: fallbackAddress.city,
+            province: fallbackAddress.province,
+            zip_code: fallbackAddress.zipCode,
+            payment_method: paymentMethod,
           },
         ],
         { onConflict: "order_id" },
@@ -234,6 +358,23 @@ export default function CartPage({ user }) {
           "Checkout saved, but some order items were not recorded correctly.",
         );
       }
+
+      const stockUpdateResults = await Promise.all(
+        checkoutItems.map((item) => {
+          const currentStock = Number(productById[item.id]?.stock ?? 20);
+          const nextStock = Math.max(0, currentStock - Number(item.quantity || 0));
+
+          return supabase
+            .from("products")
+            .update({ stock: nextStock })
+            .eq("id", item.id);
+        }),
+      );
+
+      const stockUpdateError = stockUpdateResults.find((result) => result.error);
+      if (stockUpdateError?.error) {
+        console.error("Error updating stock after checkout:", stockUpdateError.error);
+      }
     }
     const orderMeta = ensureOrderMeta({
       orderId: orderData.id,
@@ -259,15 +400,8 @@ export default function CartPage({ user }) {
     setTotal(0);
     setDiscountAmount(0);
     setDiscountCode("");
-    setCheckoutDetails({
-      fullName: "",
-      phone: "",
-      address: "",
-      city: "",
-      province: "",
-      zipCode: "",
-      paymentMethod: "",
-    });
+    setPaymentMethod("");
+    loadSavedAddress();
   };
 
   const handleClearCart = () => {
@@ -276,15 +410,7 @@ export default function CartPage({ user }) {
     setTotal(0);
     setDiscountAmount(0);
     setDiscountCode("");
-    setCheckoutDetails({
-      fullName: "",
-      phone: "",
-      address: "",
-      city: "",
-      province: "",
-      zipCode: "",
-      paymentMethod: "",
-    });
+    setPaymentMethod("");
     showToast("Cart cleared!");
   };
 
@@ -306,11 +432,17 @@ export default function CartPage({ user }) {
               <img
                 src={item.image}
                 alt={item.name}
-                className="w-24 h-24 object-cover rounded-xl mr-4"
+                className="w-24 h-24 object-contain rounded-xl border border-slate-200 bg-white p-1 mr-4"
               />
               <div className="flex-1">
                 <h2 className="font-semibold text-lg">{item.name}</h2>
                 <p className="text-gray-600">{item.description}</p>
+                {(item.selectedSize || item.selectedVariation) && (
+                  <p className="text-xs text-gray-500 mt-1">
+                    Size: {item.selectedSize || "Standard"} | Variation:{" "}
+                    {item.selectedVariation || "Default"}
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-2 mx-4">
                 <button
@@ -322,7 +454,11 @@ export default function CartPage({ user }) {
                 <span className="w-6 text-center">{item.quantity || 1}</span>
                 <button
                   onClick={() => handleQuantityChange(idx, 1)}
-                  className="w-8 h-8 bg-gray-200 rounded-full font-bold hover:bg-gray-300 transition"
+                  disabled={
+                    Number(item.stock ?? 20) > 0 &&
+                    Number(item.quantity || 1) >= Number(item.stock || 20)
+                  }
+                  className="w-8 h-8 bg-gray-200 rounded-full font-bold hover:bg-gray-300 transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   +
                 </button>
@@ -347,68 +483,16 @@ export default function CartPage({ user }) {
           <h2 className="text-xl font-semibold mb-4">Order Summary</h2>
 
           <div className="mb-5">
-            <h3 className="font-semibold mb-2">Delivery Details</h3>
-            <div className="space-y-2">
-              <input
-                type="text"
-                value={checkoutDetails.fullName}
-                onChange={(e) => handleDetailsChange("fullName", e.target.value)}
-                placeholder="Full Name"
-                className="w-full border border-gray-300 rounded px-2 py-2"
-              />
-              <input
-                type="text"
-                value={checkoutDetails.phone}
-                onChange={(e) => handleDetailsChange("phone", e.target.value)}
-                placeholder="Phone Number"
-                className="w-full border border-gray-300 rounded px-2 py-2"
-              />
-              <input
-                type="text"
-                value={checkoutDetails.address}
-                onChange={(e) => handleDetailsChange("address", e.target.value)}
-                placeholder="Street Address"
-                className="w-full border border-gray-300 rounded px-2 py-2"
-              />
-              <input
-                type="text"
-                value={checkoutDetails.city}
-                onChange={(e) => handleDetailsChange("city", e.target.value)}
-                placeholder="City / Municipality"
-                className="w-full border border-gray-300 rounded px-2 py-2"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={checkoutDetails.province}
-                  onChange={(e) =>
-                    handleDetailsChange("province", e.target.value)
-                  }
-                  placeholder="Province"
-                  className="w-full border border-gray-300 rounded px-2 py-2"
-                />
-                <input
-                  type="text"
-                  value={checkoutDetails.zipCode}
-                  onChange={(e) => handleDetailsChange("zipCode", e.target.value)}
-                  placeholder="ZIP Code"
-                  className="w-full border border-gray-300 rounded px-2 py-2"
-                />
-              </div>
-              <select
-                value={checkoutDetails.paymentMethod}
-                onChange={(e) =>
-                  handleDetailsChange("paymentMethod", e.target.value)
-                }
-                className="w-full border border-gray-300 rounded px-2 py-2 bg-white"
-              >
-                <option value="" disabled>
-                  Select Payment Method
-                </option>
-                <option value="Cash on Delivery">Cash on Delivery</option>
-                <option value="GCash">GCash</option>
-              </select>
-            </div>
+            <h3 className="font-semibold mb-2">Payment Options</h3>
+            <select
+              value={paymentMethod}
+              onChange={(e) => setPaymentMethod(e.target.value)}
+              className="w-full border border-gray-300 rounded px-2 py-2 bg-white"
+            >
+              <option value="">Select Payment Method</option>
+              <option value="Cash on Delivery">Cash on Delivery</option>
+              <option value="GCash">GCash</option>
+            </select>
           </div>
 
           {/* Discount code */}
@@ -468,7 +552,7 @@ export default function CartPage({ user }) {
             )}
             {user && !isCheckoutFormValid && (
               <p className="text-sm font-medium text-amber-700">
-                Complete delivery details and payment method to place order.
+                Select a payment method to place order.
               </p>
             )}
             <button

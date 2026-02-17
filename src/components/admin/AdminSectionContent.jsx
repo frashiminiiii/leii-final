@@ -1,4 +1,5 @@
 import React from "react";
+import { parseProductDetails } from "../../utils/productDetails";
 
 export default function AdminSectionContent({
   activeSection,
@@ -22,15 +23,38 @@ export default function AdminSectionContent({
   cartAnalytics,
   mostAddedToCart,
   productVariants,
+  adminLogs = [],
+  onAdminInteraction = () => {},
   setActiveSection,
 }) {
   const lowStockProducts = products.filter((p) => p.stock < 10);
   const [selectedOrder, setSelectedOrder] = React.useState(null);
   const [isOrderDetailsOpen, setIsOrderDetailsOpen] = React.useState(false);
+  const [productSearch, setProductSearch] = React.useState("");
+
+  const filteredProducts = React.useMemo(() => {
+    const keyword = productSearch.trim().toLowerCase();
+    if (!keyword) return products;
+
+    return products.filter((product) => {
+      const details = parseProductDetails(product.description || "");
+      return (
+        String(product.name || "").toLowerCase().includes(keyword) ||
+        String(product.category || "").toLowerCase().includes(keyword) ||
+        String(details.description || "").toLowerCase().includes(keyword) ||
+        details.sizes.join(", ").toLowerCase().includes(keyword) ||
+        details.variations.join(", ").toLowerCase().includes(keyword)
+      );
+    });
+  }, [productSearch, products]);
 
   const openOrderDetails = (order) => {
     setSelectedOrder(order);
     setIsOrderDetailsOpen(true);
+    onAdminInteraction(
+      "Viewed order details",
+      `Order ${String(order?.id || "").slice(0, 8)}`,
+    );
   };
 
   const closeOrderDetails = () => {
@@ -110,7 +134,7 @@ export default function AdminSectionContent({
                 name="stock"
                 value={formData.stock}
                 onChange={handleChange}
-                placeholder="Stock Quantity"
+                placeholder="Available Stock"
                 className="w-full border p-2 rounded [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                 required
                 min="0"
@@ -132,6 +156,22 @@ export default function AdminSectionContent({
                 rows="1"
                 required
               />
+              <input
+                name="sizes"
+                value={formData.sizes}
+                onChange={handleChange}
+                placeholder="Sizes (comma-separated, e.g., Small, Medium, Large)"
+                className="w-full border p-2 rounded"
+                required
+              />
+              <input
+                name="variations"
+                value={formData.variations}
+                onChange={handleChange}
+                placeholder="Variations (comma-separated, e.g., Red, Blue)"
+                className="w-full border p-2 rounded"
+                required
+              />
             </div>
 
             <button
@@ -149,6 +189,8 @@ export default function AdminSectionContent({
                   setFormData({
                     name: "",
                     description: "",
+                    sizes: "",
+                    variations: "",
                     category: "",
                     price: "",
                     image_url: "",
@@ -185,6 +227,40 @@ export default function AdminSectionContent({
             </div>
           </div>
         </div>
+
+        <div>
+          <h3 className="text-lg font-semibold mb-3">Admin Interaction Logs</h3>
+          {adminLogs.length === 0 ? (
+            <p className="text-sm text-gray-500">No interactions logged yet.</p>
+          ) : (
+            <div className="overflow-hidden rounded-lg border">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="bg-gray-100">
+                    <th className="p-2 text-left">Date & Time</th>
+                    <th className="p-2 text-left">Action</th>
+                    <th className="p-2 text-left">Details</th>
+                    <th className="p-2 text-left">By</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {adminLogs.slice(0, 10).map((log) => (
+                    <tr key={log.id} className="border-t">
+                      <td className="p-2 text-gray-600">
+                        {log.createdAt
+                          ? new Date(log.createdAt).toLocaleString()
+                          : "N/A"}
+                      </td>
+                      <td className="p-2 font-medium text-gray-900">{log.action}</td>
+                      <td className="p-2 text-gray-600">{log.details || "-"}</td>
+                      <td className="p-2 text-gray-600">{log.actor || "Admin"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -212,6 +288,22 @@ export default function AdminSectionContent({
             placeholder="Description"
             className="w-full border p-2 rounded"
             rows="3"
+            required
+          />
+          <input
+            name="sizes"
+            value={formData.sizes}
+            onChange={handleChange}
+            placeholder="Sizes (comma-separated, e.g., Small, Medium, Large)"
+            className="w-full border p-2 rounded"
+            required
+          />
+          <input
+            name="variations"
+            value={formData.variations}
+            onChange={handleChange}
+            placeholder="Variations (comma-separated, e.g., Matte, Glossy)"
+            className="w-full border p-2 rounded"
             required
           />
           <select
@@ -251,7 +343,7 @@ export default function AdminSectionContent({
             name="stock"
             value={formData.stock}
             onChange={handleChange}
-            placeholder="Stock Quantity"
+            placeholder="Available Stock"
             className="w-full border p-2 rounded [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             required
             min="0"
@@ -271,6 +363,8 @@ export default function AdminSectionContent({
                   setFormData({
                     name: "",
                     description: "",
+                    sizes: "",
+                    variations: "",
                     category: "",
                     price: "",
                     image_url: "",
@@ -285,6 +379,19 @@ export default function AdminSectionContent({
           </div>
         </form>
 
+        <div className="mb-4">
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            Search Products
+          </label>
+          <input
+            type="text"
+            value={productSearch}
+            onChange={(e) => setProductSearch(e.target.value)}
+            placeholder="Search by name, category, size, or variation..."
+            className="w-full border border-gray-300 rounded px-3 py-2"
+          />
+        </div>
+
         <div className="overflow-hidden rounded-lg border">
           <table className="w-full text-sm">
             <thead>
@@ -293,19 +400,23 @@ export default function AdminSectionContent({
                 <th className="p-2 text-left">Name</th>
                 <th className="p-2 text-left">Category</th>
                 <th className="p-2 text-right">Price</th>
-                <th className="p-2 text-right">Stock</th>
+                <th className="p-2 text-right">Available Stock</th>
                 <th className="p-2 text-center">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {products.length === 0 ? (
+              {filteredProducts.length === 0 ? (
                 <tr>
                   <td colSpan="6" className="p-4 text-center text-gray-500">
-                    No products found. Add your first product above!
+                    {products.length === 0
+                      ? "No products found. Add your first product above!"
+                      : "No products matched your search."}
                   </td>
                 </tr>
               ) : (
-                products.map((product) => (
+                filteredProducts.map((product) => {
+                  const details = parseProductDetails(product.description || "");
+                  return (
                   <tr key={product.id} className="border-t hover:bg-gray-50">
                     <td className="p-2">
                       <img
@@ -319,8 +430,20 @@ export default function AdminSectionContent({
                     </td>
                     <td className="p-2">
                       <div className="font-medium">{product.name}</div>
-                      <div className="text-xs text-gray-500 truncate max-w-xs">
-                        {product.description}
+                      <div className="text-xs text-gray-500 max-w-xs">
+                        <p className="truncate">{details.description || "-"}</p>
+                        <p className="truncate">
+                          Sizes:{" "}
+                          {details.sizes.length > 0
+                            ? details.sizes.join(", ")
+                            : "Not set"}
+                        </p>
+                        <p className="truncate">
+                          Variations:{" "}
+                          {details.variations.length > 0
+                            ? details.variations.join(", ")
+                            : "Not set"}
+                        </p>
                       </div>
                     </td>
                     <td className="p-2">{product.category}</td>
@@ -347,7 +470,8 @@ export default function AdminSectionContent({
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
